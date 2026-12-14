@@ -41,7 +41,6 @@ async function sendHourlyReminderToUser(chatId, firstName = 'Dino Tamer') {
     };
 
     try {
-        // Send animated Dino Flame Road gameplay GIF + inline Mini App button
         const animResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendAnimation`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -55,7 +54,6 @@ async function sendHourlyReminderToUser(chatId, firstName = 'Dino Tamer') {
         const animData = await animResp.json();
         if (animData && animData.ok) return true;
 
-        // Fallback to text message if GIF URL is not uploaded yet
         const msgResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -123,12 +121,38 @@ app.post('/api/create-stars-invoice', async (req, res) => {
             userId: String(userId),
             stars: pkg.stars,
             dino: pkg.dino,
+            nonce: Date.now()
+        });
+
+        const tgResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/createInvoiceLink`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                title: pkg.title,
+                description: pkg.description,
+                payload,
+                currency: 'XTR',
+                prices: [{ label: `${pkg.dino.toLocaleString()} DINO`, amount: pkg.stars }]
+            })
+        });
+
+        const tgData = await tgResp.json();
+        if (!tgData.ok || !tgData.result) {
+            return res.status(502).json({ ok: false, error: tgData.description || 'Failed to create Stars invoice' });
+        }
+
+        return res.json({ ok: true, invoiceUrl: tgData.result, stars: pkg.stars, dino: pkg.dino });
+    } catch (err) {
+        console.error('create-stars-invoice error:', err);
+        return res.status(500).json({ ok: false, error: 'Internal server error' });
+    }
+});
+
 // 2. Telegram Bot Webhook (Handles /start, pre_checkout_query & successful_payment)
 app.post('/telegram-webhook', async (req, res) => {
     try {
         const update = req.body || {};
 
-        // Register user & send welcome + hourly reminder confirmation on /start
         if (update.message && update.message.chat && update.message.chat.id) {
             const chatId = String(update.message.chat.id);
             const firstName = (update.message.from && update.message.from.first_name) || 'Dino Tamer';
@@ -316,7 +340,6 @@ app.get('/api/cron/hourly-reminder', async (req, res) => {
     let sent = 0;
     const now = Date.now();
     for (const [chatId, player] of subscribedPlayers.entries()) {
-        // Send if at least 55 minutes have passed since last reminder
         if (now - (player.lastNotifiedAt || 0) >= 55 * 60 * 1000) {
             const ok = await sendHourlyReminderToUser(chatId, player.firstName);
             if (ok) {

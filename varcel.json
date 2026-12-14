@@ -11,5 +11,11 @@
 "src": "/(.*)",
 "dest": "/server.js"
 }
+],
+"crons": [
+{
+"path": "/api/cron/hourly-reminder",
+"schedule": "0 * * * *"
+}
 ]
 }

@@ -26,6 +26,51 @@ const STARS_PACKAGES = {
 const verifiedPayments = new Map(); // paymentId -> { userId, dino, claimed }
 const userServerCredits = new Map(); // userId -> totalVerifiedDinoCredited
 const withdrawalRequests = []; // { id, userId, method, amount, destination, status, createdAt }
+const subscribedPlayers = new Map(); // chatId -> { chatId, firstName, lastNotifiedAt }
+
+const MINI_APP_URL = process.env.MINI_APP_URL || 'https://kittadshri6-ux.github.io/Nexora/';
+const RUNNER_GIF_URL = process.env.RUNNER_GIF_URL || 'https://kittadshri6-ux.github.io/Nexora/dinoverse_demo_640x360.gif';
+
+async function sendHourlyReminderToUser(chatId, firstName = 'Dino Tamer') {
+    if (!BOT_TOKEN || BOT_TOKEN === 'YOUR_TELEGRAM_BOT_TOKEN') return false;
+    const caption = `🦖 Hey ${firstName}! Your Dino Vault & Runner Energy are ready!\n\n🔥 Jump lava rocks, blast crates & win up to 25× DINO on Dino Flame Road!`;
+    const replyMarkup = {
+        inline_keyboard: [[
+            { text: '🔥 Play Dino Flame Road Now', web_app: { url: MINI_APP_URL } }
+        ]]
+    };
+
+    try {
+        // Send animated Dino Flame Road gameplay GIF + inline Mini App button
+        const animResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendAnimation`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                chat_id: chatId,
+                animation: RUNNER_GIF_URL,
+                caption,
+                reply_markup: replyMarkup
+            })
+        });
+        const animData = await animResp.json();
+        if (animData && animData.ok) return true;
+
+        // Fallback to text message if GIF URL is not uploaded yet
+        const msgResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                chat_id: chatId,
+                text: caption,
+                reply_markup: replyMarkup
+            })
+        });
+        const msgData = await msgResp.json();
+        return Boolean(msgData && msgData.ok);
+    } catch (err) {
+        return false;
+    }
+}
 
 function getUserCredit(userId) {
     return userServerCredits.get(String(userId)) || 0;
@@ -78,38 +123,39 @@ app.post('/api/create-stars-invoice', async (req, res) => {
             userId: String(userId),
             stars: pkg.stars,
             dino: pkg.dino,
-            nonce: Date.now()
-        });
-
-        const tgResponse = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/createInvoiceLink`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                title: pkg.title,
-                description: pkg.description,
-                payload,
-                provider_token: '',
-                currency: 'XTR',
-                prices: [{ label: `${pkg.dino.toLocaleString()} DINO Coins`, amount: pkg.stars }]
-            })
-        });
-
-        const tgData = await tgResponse.json();
-        if (!tgData.ok || !tgData.result) {
-            return res.status(502).json({ ok: false, error: tgData.description || 'Telegram API error' });
-        }
-
-        return res.json({ ok: true, invoiceUrl: tgData.result, stars: pkg.stars, dino: pkg.dino });
-    } catch (err) {
-        console.error('create-stars-invoice error:', err);
-        return res.status(500).json({ ok: false, error: 'Internal server error' });
-    }
-});
-
-// 2. Telegram Bot Webhook (Handles pre_checkout_query & successful_payment)
+// 2. Telegram Bot Webhook (Handles /start, pre_checkout_query & successful_payment)
 app.post('/telegram-webhook', async (req, res) => {
     try {
         const update = req.body || {};
+
+        // Register user & send welcome + hourly reminder confirmation on /start
+        if (update.message && update.message.chat && update.message.chat.id) {
+            const chatId = String(update.message.chat.id);
+            const firstName = (update.message.from && update.message.from.first_name) || 'Dino Tamer';
+            const isNew = !subscribedPlayers.has(chatId);
+            subscribedPlayers.set(chatId, {
+                chatId,
+                firstName,
+                lastNotifiedAt: isNew ? Date.now() : subscribedPlayers.get(chatId).lastNotifiedAt
+            });
+
+            if (update.message.text && update.message.text.startsWith('/start')) {
+                await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendAnimation`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        chat_id: chatId,
+                        animation: RUNNER_GIF_URL,
+                        caption: `🦖 Welcome to DinoVerse, ${firstName}!\n\n✅ Hourly Dino Flame Road & Vault reminders are ACTIVE! I will send you an update every 1 hour so you never miss free DINO.`,
+                        reply_markup: {
+                            inline_keyboard: [[
+                                { text: '🔥 Play Dino Flame Road', web_app: { url: MINI_APP_URL } }
+                            ]]
+                        }
+                    })
+                }).catch(() => {});
+            }
+        }
 
         if (update.pre_checkout_query) {
             const pcq = update.pre_checkout_query;
@@ -249,6 +295,37 @@ app.get('/api/admin/withdrawals', (req, res) => {
         count: withdrawalRequests.length,
         withdrawals: withdrawalRequests
     });
+});
+
+// 7. Register Player Chat ID for 1-Hour Reminder Notifications
+app.post('/api/register-reminder', (req, res) => {
+    const { userId, firstName } = req.body || {};
+    if (!userId) return res.status(400).json({ ok: false, error: 'Missing userId' });
+    const chatId = String(userId);
+    const existing = subscribedPlayers.get(chatId);
+    subscribedPlayers.set(chatId, {
+        chatId,
+        firstName: firstName || (existing && existing.firstName) || 'Dino Tamer',
+        lastNotifiedAt: existing ? existing.lastNotifiedAt : Date.now()
+    });
+    res.json({ ok: true, registered: true, totalPlayers: subscribedPlayers.size });
+});
+
+// 8. Hourly Cron Endpoint (Triggered every 1 hour by Vercel Cron or external cron)
+app.get('/api/cron/hourly-reminder', async (req, res) => {
+    let sent = 0;
+    const now = Date.now();
+    for (const [chatId, player] of subscribedPlayers.entries()) {
+        // Send if at least 55 minutes have passed since last reminder
+        if (now - (player.lastNotifiedAt || 0) >= 55 * 60 * 1000) {
+            const ok = await sendHourlyReminderToUser(chatId, player.firstName);
+            if (ok) {
+                player.lastNotifiedAt = now;
+                sent++;
+            }
+        }
+    }
+    res.json({ ok: true, notifiedCount: sent, totalSubscribed: subscribedPlayers.size });
 });
 
 // Start local server only when not running on Vercel Serverless

@@ -105,6 +105,17 @@ app.get('/', (req, res) => {
     res.json({ ok: true, service: 'DinoVerse (@dinovrsebot) Payment Backend' });
 });
 
+// Serve TON Connect Manifest directly with CORS enabled so Walt never gets "App manifest error"
+app.get('/tonconnect-manifest.json', (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', 'application/json');
+    res.json({
+        url: MINI_APP_URL,
+        name: 'DinoVerse (DINO)',
+        iconUrl: 'https://raw.githubusercontent.com/ton-community/tutorials/main/03-client/test/public/icon.png'
+    });
+});
+
 // 1. Create Native Telegram Stars (XTR) Invoice Link
 app.post('/api/create-stars-invoice', async (req, res) => {
     try {

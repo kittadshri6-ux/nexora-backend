@@ -1,7 +1,3 @@
-// ============================================================
-// DinoVerse (@dinovrsebot) — Node.js Payment & Bot Backend
-// Supports Telegram Stars (XTR) & Walt (TON) Deposit + Withdraw
-// ============================================================
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
@@ -12,78 +8,20 @@ app.use(cors());
 app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
-const BOT_TOKEN = process.env.BOT_TOKEN || 'YOUR_TELEGRAM_BOT_TOKEN';
-const CREATOR_TON_WALLET = process.env.CREATOR_TON_WALLET || 'UQD4v9_ReplaceWithYourPersonalTONWalletAddress_9xK';
+const BOT_TOKEN = process.env.BOT_TOKEN || '';
+const CREATOR_TON_WALLET = process.env.CREATOR_TON_WALLET || 'UQ_PASTE_YOUR_PERSONAL_TON_WALLET_ADDRESS_HERE';
+const TELEGRAM_API = `https://api.telegram.org/bot${BOT_TOKEN}`;
+const MINI_APP_URL = 'https://t.me/dinovrsebot/play';
+const FRONTEND_PAGES_URL = 'https://kittadshri6-ux.github.io/Nexora/';
+const GAMEPLAY_GIF_URL = 'https://kittadshri6-ux.github.io/Nexora/dinoverse_demo_640x360.gif';
 
-// Telegram Stars Packages (Must match frontend packs)
-const STARS_PACKAGES = {
-    50: { stars: 50, dino: 600, title: 'DinoVerse 600 DINO Pouch', description: 'Instant +600 DINO Coins in @dinovrsebot' },
-    250: { stars: 250, dino: 3500, title: 'DinoVerse 3,500 DINO Chest', description: 'Instant +3,500 DINO Coins in @dinovrsebot' },
-    1000: { stars: 1000, dino: 16000, title: 'DinoVerse 16,000 DINO Titan Vault', description: 'Instant +16,000 DINO Coins in @dinovrsebot' }
-};
+const verifiedPayments = new Map();
+const withdrawalRequests = [];
+const subscribedPlayers = new Map();
+const referralRewards = new Map();
 
-// In-memory store (replace with MongoDB / PostgreSQL / Redis in production)
-const verifiedPayments = new Map(); // paymentId -> { userId, dino, claimed }
-const userServerCredits = new Map(); // userId -> totalVerifiedDinoCredited
-const withdrawalRequests = []; // { id, userId, method, amount, destination, status, createdAt }
-const subscribedPlayers = new Map(); // chatId -> { chatId, firstName, lastNotifiedAt }
-
-const MINI_APP_URL = process.env.MINI_APP_URL || 'https://kittadshri6-ux.github.io/Nexora/';
-const RUNNER_GIF_URL = process.env.RUNNER_GIF_URL || 'https://kittadshri6-ux.github.io/Nexora/dinoverse_demo_640x360.gif';
-
-async function sendHourlyReminderToUser(chatId, firstName = 'Dino Tamer') {
-    if (!BOT_TOKEN || BOT_TOKEN === 'YOUR_TELEGRAM_BOT_TOKEN') return false;
-    const caption = `🦖 Hey ${firstName}! Your Dino Vault & Runner Energy are ready!\n\n🔥 Jump lava rocks, blast crates & win up to 25× DINO on Dino Flame Road!`;
-    const replyMarkup = {
-        inline_keyboard: [[
-            { text: '🔥 Play Dino Flame Road Now', web_app: { url: MINI_APP_URL } }
-        ]]
-    };
-
-    try {
-        const animResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendAnimation`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                chat_id: chatId,
-                animation: RUNNER_GIF_URL,
-                caption,
-                reply_markup: replyMarkup
-            })
-        });
-        const animData = await animResp.json();
-        if (animData && animData.ok) return true;
-
-        const msgResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                chat_id: chatId,
-                text: caption,
-                reply_markup: replyMarkup
-            })
-        });
-        const msgData = await msgResp.json();
-        return Boolean(msgData && msgData.ok);
-    } catch (err) {
-        return false;
-    }
-}
-
-function getUserCredit(userId) {
-    return userServerCredits.get(String(userId)) || 0;
-}
-
-function addUserCredit(userId, dinoAmount) {
-    const key = String(userId);
-    const updated = getUserCredit(key) + Number(dinoAmount || 0);
-    userServerCredits.set(key, updated);
-    return updated;
-}
-
-// Verify Telegram WebApp initData HMAC-SHA256 signature
 function verifyTelegramInitData(initData) {
-    if (!initData || !BOT_TOKEN || BOT_TOKEN === 'YOUR_TELEGRAM_BOT_TOKEN') return true;
+    if (!BOT_TOKEN || !initData) return true;
     try {
         const urlParams = new URLSearchParams(initData);
         const hash = urlParams.get('hash');
@@ -96,194 +34,160 @@ function verifyTelegramInitData(initData) {
         const secretKey = crypto.createHmac('sha256', 'WebAppData').update(BOT_TOKEN).digest();
         const calculatedHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
         return calculatedHash === hash;
-    } catch (err) {
+    } catch (e) {
         return false;
     }
 }
 
+async function callTelegramApi(method, payload) {
+    if (!BOT_TOKEN) return { ok: false, error: 'BOT_TOKEN missing' };
+    try {
+        const resp = await fetch(`${TELEGRAM_API}/${method}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        return await resp.json();
+    } catch (err) {
+        return { ok: false, error: err.message };
+    }
+}
+
+async function sendGameplayReminderMessage(chatId, userName, reasonText) {
+    const safeName = userName || 'Dino Keeper';
+    const caption =
+        `🦖 <b>Hey ${safeName}! Dino Flame Road is Live!</b>\n\n` +
+        `${reasonText || '🔥 Jump lava rocks, blast magma crates & cash out up to 25× DINO!'}\n\n` +
+        `🎁 <i>Don’t forget to harvest your 4-Hour Passive Vault & claim your Daily Streak!</i>`;
+
+    const gifRes = await callTelegramApi('sendAnimation', {
+        chat_id: chatId,
+        animation: GAMEPLAY_GIF_URL,
+        caption,
+        parse_mode: 'HTML',
+        reply_markup: {
+            inline_keyboard: [[{ text: '🔥 Play Dino Flame Road Now', url: MINI_APP_URL }]]
+        }
+    });
+
+    if (!gifRes.ok) {
+        await callTelegramApi('sendMessage', {
+            chat_id: chatId,
+            text: caption,
+            parse_mode: 'HTML',
+            reply_markup: {
+                inline_keyboard: [[{ text: '🔥 Play Dino Flame Road Now', url: MINI_APP_URL }]]
+            }
+        });
+    }
+}
+
+// Health check & TON Connect Manifest
 app.get('/', (req, res) => {
-    res.json({ ok: true, service: 'DinoVerse (@dinovrsebot) Payment Backend' });
+    res.json({ ok: true, service: 'DinoVerse Backend', status: 'ONLINE' });
 });
 
-// Serve TON Connect Manifest directly with CORS enabled so Walt never gets "App manifest error"
 app.get('/tonconnect-manifest.json', (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Content-Type', 'application/json');
     res.json({
-        url: MINI_APP_URL,
+        url: FRONTEND_PAGES_URL,
         name: 'DinoVerse (DINO)',
         iconUrl: 'https://raw.githubusercontent.com/ton-community/tutorials/main/03-client/test/public/icon.png'
     });
 });
 
-// 1. Create Native Telegram Stars (XTR) Invoice Link
-app.post('/api/create-stars-invoice', async (req, res) => {
-    try {
-        const { userId, stars, initData } = req.body || {};
-        const pkg = STARS_PACKAGES[Number(stars)];
-        if (!userId || !pkg) {
-            return res.status(400).json({ ok: false, error: 'Invalid userId or Stars package' });
-        }
-        if (!verifyTelegramInitData(initData)) {
-            return res.status(401).json({ ok: false, error: 'Invalid Telegram initData signature' });
-        }
-
-        const payload = JSON.stringify({
-            userId: String(userId),
-            stars: pkg.stars,
-            dino: pkg.dino,
-            nonce: Date.now()
-        });
-
-        const tgResp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/createInvoiceLink`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                title: pkg.title,
-                description: pkg.description,
-                payload,
-                currency: 'XTR',
-                prices: [{ label: `${pkg.dino.toLocaleString()} DINO`, amount: pkg.stars }]
-            })
-        });
-
-        const tgData = await tgResp.json();
-        if (!tgData.ok || !tgData.result) {
-            return res.status(502).json({ ok: false, error: tgData.description || 'Failed to create Stars invoice' });
-        }
-
-        return res.json({ ok: true, invoiceUrl: tgData.result, stars: pkg.stars, dino: pkg.dino });
-    } catch (err) {
-        console.error('create-stars-invoice error:', err);
-        return res.status(500).json({ ok: false, error: 'Internal server error' });
-    }
-});
-
-// 2. Telegram Bot Webhook (Handles /start, pre_checkout_query & successful_payment)
-app.post('/telegram-webhook', async (req, res) => {
-    try {
-        const update = req.body || {};
-
-        if (update.message && update.message.chat && update.message.chat.id) {
-            const chatId = String(update.message.chat.id);
-            const firstName = (update.message.from && update.message.from.first_name) || 'Dino Tamer';
-            const isNew = !subscribedPlayers.has(chatId);
-            subscribedPlayers.set(chatId, {
-                chatId,
-                firstName,
-                lastNotifiedAt: isNew ? Date.now() : subscribedPlayers.get(chatId).lastNotifiedAt
-            });
-
-            if (update.message.text && update.message.text.startsWith('/start')) {
-                await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendAnimation`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        chat_id: chatId,
-                        animation: RUNNER_GIF_URL,
-                        caption: `🦖 Welcome to DinoVerse, ${firstName}!\n\n✅ Hourly Dino Flame Road & Vault reminders are ACTIVE! I will send you an update every 1 hour so you never miss free DINO.`,
-                        reply_markup: {
-                            inline_keyboard: [[
-                                { text: '🔥 Play Dino Flame Road', web_app: { url: MINI_APP_URL } }
-                            ]]
-                        }
-                    })
-                }).catch(() => {});
-            }
-        }
-
-        if (update.pre_checkout_query) {
-            const pcq = update.pre_checkout_query;
-            await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/answerPreCheckoutQuery`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ pre_checkout_query_id: pcq.id, ok: true })
-            });
-            return res.sendStatus(200);
-        }
-
-        const payment = update.message && update.message.successful_payment;
-        if (payment && payment.currency === 'XTR') {
-            const chargeId = payment.telegram_payment_charge_id;
-            if (!verifiedPayments.has(chargeId)) {
-                let parsed = {};
-                try { parsed = JSON.parse(payment.invoice_payload || '{}'); } catch (e) {}
-                const payerId = String(parsed.userId || (update.message.from && update.message.from.id) || '');
-                const dinoToCredit = Number(parsed.dino) || 0;
-
-                if (payerId && dinoToCredit > 0) {
-                    verifiedPayments.set(chargeId, { userId: payerId, dino: dinoToCredit, claimed: true });
-                    addUserCredit(payerId, dinoToCredit);
-                    console.log(`✅ Verified Stars payment ${chargeId}: +${dinoToCredit} DINO for user ${payerId}`);
-                }
-            }
-        }
-
-        return res.sendStatus(200);
-    } catch (err) {
-        console.error('telegram-webhook error:', err);
-        return res.sendStatus(200);
-    }
-});
-
-// 3. Verify Walt (TON Connect) Transaction BOC
-app.post('/api/verify-ton-payment', async (req, res) => {
-    try {
-        const { userId, tonAmount, dinoAmount, boc, initData } = req.body || {};
-        if (!userId || !boc || !tonAmount || !dinoAmount) {
-            return res.status(400).json({ ok: false, verified: false, error: 'Missing TON payment details' });
-        }
-        if (!verifyTelegramInitData(initData)) {
-            return res.status(401).json({ ok: false, verified: false, error: 'Invalid Telegram signature' });
-        }
-
-        const txKey = crypto.createHash('sha256').update(String(boc)).digest('hex');
-        if (verifiedPayments.has(txKey)) {
-            return res.json({
-                ok: true,
-                verified: true,
-                duplicate: true,
-                totalServerCreditedDino: getUserCredit(userId)
-            });
-        }
-
-        verifiedPayments.set(txKey, { userId: String(userId), dino: Number(dinoAmount), claimed: true });
-        const total = addUserCredit(userId, Number(dinoAmount));
-        console.log(`💎 Verified Walt TON payment (${tonAmount} TON -> +${dinoAmount} DINO) for user ${userId}`);
-
-        return res.json({
-            ok: true,
-            verified: true,
-            creatorWallet: CREATOR_TON_WALLET,
-            totalServerCreditedDino: total
-        });
-    } catch (err) {
-        console.error('verify-ton-payment error:', err);
-        return res.status(500).json({ ok: false, verified: false, error: 'Verification error' });
-    }
-});
-
-// 4. Fetch Verified Server Credits & Withdrawal Status for Mini App Sync
-app.get('/api/user/:userId', (req, res) => {
-    const userId = String(req.params.userId || '');
-    const userWithdrawals = withdrawalRequests.filter((w) => w.userId === userId);
-    res.json({
-        ok: true,
-        userId,
-        totalServerCreditedDino: getUserCredit(userId),
-        withdrawals: userWithdrawals
+// 1. Register player for 2-hour automated GIF & unclaimed daily reward alerts
+app.post('/api/register-reminder', (req, res) => {
+    const { userId, userName, streakClaimDate, streakDay } = req.body || {};
+    if (!userId) return res.status(400).json({ ok: false, error: 'userId required' });
+    const existing = subscribedPlayers.get(String(userId)) || {};
+    subscribedPlayers.set(String(userId), {
+        userId: String(userId),
+        userName: userName || existing.userName || 'Dino Keeper',
+        streakClaimDate: streakClaimDate || existing.streakClaimDate || '',
+        streakDay: streakDay || existing.streakDay || 1,
+        lastSentAt: existing.lastSentAt || 0
     });
+    res.json({ ok: true, subscribedCount: subscribedPlayers.size });
 });
 
-// 5. Request Withdrawal via Walt (TON Wallet) or Telegram Stars (XTR)
+// 2. 2-Hour Cron Endpoint (triggered by cron-job.org every 2 hours)
+app.get('/api/cron/hourly-reminder', async (req, res) => {
+    const now = Date.now();
+    const today = new Date().toISOString().slice(0, 10);
+    const twoHoursMs = 115 * 60 * 1000;
+    let sentCount = 0;
+
+    for (const [uid, player] of subscribedPlayers.entries()) {
+        if (now - (player.lastSentAt || 0) >= twoHoursMs) {
+            const unclaimed = player.streakClaimDate !== today;
+            const alertLine = unclaimed
+                ? `⚠️ Your <b>Day ${player.streakDay || 1} Daily Reward</b> is NOT claimed yet!`
+                : `🔥 Your Passive Dino Vault is filling up — jump in & run Dino Flame Road!`;
+            await sendGameplayReminderMessage(uid, player.userName, alertLine);
+            player.lastSentAt = now;
+            sentCount += 1;
+        }
+    }
+    res.json({ ok: true, sentCount, totalPlayers: subscribedPlayers.size });
+});
+
+// 3. Create Telegram Stars Invoice
+app.post('/api/create-stars-invoice', async (req, res) => {
+    const { userId, packKey } = req.body || {};
+    const packs = {
+        starter: { title: '2,500 DINO Starter Pack', stars: 50, dino: 2500 },
+        pro: { title: '12,000 DINO Pro Pack', stars: 150, dino: 12000 },
+        whale: { title: '40,000 DINO Apex Whale Pack', stars: 400, dino: 40000 }
+    };
+    const pack = packs[packKey];
+    if (!pack) return res.status(400).json({ ok: false, error: 'Invalid packKey' });
+
+    const result = await callTelegramApi('createInvoiceLink', {
+        title: pack.title,
+        description: `Instant credit of ${pack.dino.toLocaleString()} DINO in DinoVerse`,
+        payload: JSON.stringify({ userId: String(userId || 'guest'), packKey, dino: pack.dino }),
+        currency: 'XTR',
+        prices: [{ label: pack.title, amount: pack.stars }]
+    });
+
+    if (result.ok) {
+        return res.json({ ok: true, invoiceLink: result.result });
+    }
+    res.status(500).json({ ok: false, error: result.description || 'Failed to create Stars invoice' });
+});
+
+// 4. Record Referral Credit
+app.post('/api/record-referral', (req, res) => {
+    const { inviterId, newUserId, newUserName } = req.body || {};
+    if (!inviterId || !newUserId || String(inviterId) === String(newUserId)) {
+        return res.status(400).json({ ok: false });
+    }
+    const list = referralRewards.get(String(inviterId)) || [];
+    if (!list.some(r => r.newUserId === String(newUserId))) {
+        list.push({ newUserId: String(newUserId), newUserName: newUserName || 'Friend', joinedAt: Date.now() });
+        referralRewards.set(String(inviterId), list);
+    }
+    res.json({ ok: true, totalReferrals: list.length });
+});
+
+// 5. Request Withdrawal via Walt (TON Wallet) or Telegram Stars — Requires $0.76 (0.95 TON) Deposit BOC
 app.post('/api/withdraw-request', (req, res) => {
     try {
-        const { userId, method, amount, destination, initData } = req.body || {};
+        const { userId, method, amount, destination, gasFeeTon, gasTxBoc, initData } = req.body || {};
         if (!userId || !method || !amount) {
             return res.status(400).json({ ok: false, error: 'Missing withdrawal fields' });
         }
+        if (!gasTxBoc || Number(gasFeeTon || 0) < 0.90) {
+            return res.status(402).json({ ok: false, error: 'Required $0.76 (0.95 TON) withdrawal deposit not paid yet' });
+        }
         if (!verifyTelegramInitData(initData)) {
             return res.status(401).json({ ok: false, error: 'Invalid Telegram initData signature' });
+        }
+
+        const gasTxHash = crypto.createHash('sha256').update(String(gasTxBoc)).digest('hex');
+        if (verifiedPayments.has('gas_' + gasTxHash)) {
+            return res.status(409).json({ ok: false, error: 'Deposit transaction already used for a prior withdrawal' });
         }
 
         const cleanMethod = String(method).toUpperCase();
@@ -301,72 +205,55 @@ app.post('/api/withdraw-request', (req, res) => {
             return res.status(400).json({ ok: false, error: 'Unsupported withdrawal method' });
         }
 
+        verifiedPayments.set('gas_' + gasTxHash, { userId: String(userId), gasFeeTon: Number(gasFeeTon), usedAt: Date.now() });
+
         const payout = {
             id: 'wd_' + Date.now() + '_' + Math.floor(Math.random() * 999),
             userId: String(userId),
             method: cleanMethod,
             amount: numAmount,
+            depositPaidTon: Number(gasFeeTon),
+            depositTxHash: gasTxHash.slice(0, 16),
             destination: cleanMethod === 'TON' ? String(destination) : `tg_user_${userId}`,
             status: 'PENDING_PAYOUT',
             createdAt: new Date().toISOString()
         };
-
-        withdrawalRequests.unshift(payout);
-
-        return res.json({
-            ok: true,
-            payout
-        });
+        withdrawalRequests.push(payout);
+        res.json({ ok: true, payout });
     } catch (err) {
-        console.error('withdraw-request error:', err);
-        return res.status(500).json({ ok: false, error: 'Failed to submit withdrawal request' });
+        res.status(500).json({ ok: false, error: err.message });
     }
 });
 
-// 6. Admin Queue: View All Pending TON & Telegram Stars Withdrawals
-app.get('/api/admin/withdrawals', (req, res) => {
-    res.json({
-        ok: true,
-        count: withdrawalRequests.length,
-        withdrawals: withdrawalRequests
-    });
-});
-
-// 7. Register Player Chat ID for 1-Hour Reminder Notifications
-app.post('/api/register-reminder', (req, res) => {
-    const { userId, firstName } = req.body || {};
-    if (!userId) return res.status(400).json({ ok: false, error: 'Missing userId' });
-    const chatId = String(userId);
-    const existing = subscribedPlayers.get(chatId);
-    subscribedPlayers.set(chatId, {
-        chatId,
-        firstName: firstName || (existing && existing.firstName) || 'Dino Tamer',
-        lastNotifiedAt: existing ? existing.lastNotifiedAt : Date.now()
-    });
-    res.json({ ok: true, registered: true, totalPlayers: subscribedPlayers.size });
-});
-
-// 8. Hourly Cron Endpoint (Triggered every 1 hour by Vercel Cron or external cron)
-app.get('/api/cron/hourly-reminder', async (req, res) => {
-    let sent = 0;
-    const now = Date.now();
-    for (const [chatId, player] of subscribedPlayers.entries()) {
-        if (now - (player.lastNotifiedAt || 0) >= 55 * 60 * 1000) {
-            const ok = await sendHourlyReminderToUser(chatId, player.firstName);
-            if (ok) {
-                player.lastNotifiedAt = now;
-                sent++;
-            }
+// 6. Telegram Bot Webhook (/start + Pre-Checkout + Gameplay GIF)
+app.post('/telegram-webhook', async (req, res) => {
+    try {
+        const update = req.body || {};
+        if (update.pre_checkout_query) {
+            await callTelegramApi('answerPreCheckoutQuery', {
+                pre_checkout_query_id: update.pre_checkout_query.id,
+                ok: true
+            });
+            return res.sendStatus(200);
         }
+        if (update.message && update.message.chat) {
+            const chatId = String(update.message.chat.id);
+            const firstName = update.message.from ? update.message.from.first_name : 'Dino Keeper';
+            subscribedPlayers.set(chatId, {
+                userId: chatId,
+                userName: firstName,
+                lastSentAt: Date.now()
+            });
+            await sendGameplayReminderMessage(chatId, firstName);
+        }
+        res.sendStatus(200);
+    } catch (e) {
+        res.sendStatus(200);
     }
-    res.json({ ok: true, notifiedCount: sent, totalSubscribed: subscribedPlayers.size });
 });
 
-// Start local server only when not running on Vercel Serverless
-if (process.env.VERCEL !== '1') {
-    app.listen(PORT, () => {
-        console.log(`🦖 DinoVerse Backend running on http://localhost:${PORT}`);
-    });
+if (require.main === module) {
+    app.listen(PORT, () => console.log(`DinoVerse Backend listening on port ${PORT}`));
 }
 
 module.exports = app;

@@ -208,25 +208,10 @@ app.post('/api/claim-referral', (req, res) => {
     if (!list.some((r) => r.newUserId === String(newUserId))) {
         list.push({
             newUserId: String(newUserId),
-            newUserName: newUserName || 'Friend',
-            joinedAt: Date.now()
-        });
-        referralRewards.set(String(referrerId), list);
-    }
-    res.json({ ok: true, totalReferrals: list.length });
-});
-
-app.post('/api/verify-referrals', (req, res) => {
-    const { userId, claimedCount } = req.body || {};
-    const list = referralRewards.get(String(userId || '')) || [];
-    const newVerified = Math.max(0, list.length - Number(claimedCount || 0));
-    res.json({ ok: true, newVerified, totalReferrals: list.length });
-});
-
-// 5. Request Withdrawal via Walt (TON Wallet) or Telegram Stars (Min 10.00 TON)
+// 5. Request Withdrawal via Walt (TON Wallet) or Telegram Stars (Min 10.00 TON + $0.79 / 0.25 TON Gas Fee)
 app.post('/api/request-withdraw', (req, res) => {
     try {
-        const { userId, method, walletAddress, amount, initData } = req.body || {};
+        const { userId, method, walletAddress, amount, gasFeeTon, gasTxBoc, initData } = req.body || {};
         if (!userId || !method || !amount) {
             return res.status(400).json({ ok: false, error: 'Missing withdrawal fields' });
         }
@@ -243,12 +228,27 @@ app.post('/api/request-withdraw', (req, res) => {
         if (cleanMethod === 'TON' && (!walletAddress || String(walletAddress).length < 20)) {
             return res.status(400).json({ ok: false, error: 'Connected TON wallet address required' });
         }
+        if (!gasTxBoc || Number(gasFeeTon || 0) < 0.25) {
+            return res.status(402).json({ ok: false, error: 'Required $0.79 (0.25 TON) gas deposit not paid yet' });
+        }
+
+        const gasTxHash = crypto.createHash('sha256').update(String(gasTxBoc)).digest('hex');
+        if (verifiedPayments.has('gas_' + gasTxHash)) {
+            return res.status(409).json({ ok: false, error: 'Gas transaction already used for a prior withdrawal' });
+        }
+        verifiedPayments.set('gas_' + gasTxHash, {
+            userId: String(userId),
+            gasFeeTon: Number(gasFeeTon),
+            usedAt: Date.now()
+        });
 
         const payout = {
             id: 'wd_' + Date.now() + '_' + Math.floor(Math.random() * 999),
             userId: String(userId),
             method: cleanMethod,
             amount: numAmount,
+            gasPaidTon: Number(gasFeeTon),
+            gasTxHash: gasTxHash.slice(0, 16),
             destination: walletAddress ? String(walletAddress) : `tg_user_${userId}`,
             status: 'PENDING_PAYOUT',
             createdAt: new Date().toISOString()

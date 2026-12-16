@@ -208,6 +208,23 @@ app.post('/api/claim-referral', (req, res) => {
     if (!list.some((r) => r.newUserId === String(newUserId))) {
         list.push({
             newUserId: String(newUserId),
+            newUserName: newUserName || 'Dino Friend',
+            joinedAt: Date.now()
+        });
+        referralRewards.set(String(referrerId), list);
+    }
+    return res.json({ ok: true, totalReferrals: list.length });
+});
+
+app.post('/api/verify-referrals', (req, res) => {
+    const { userId, claimedCount } = req.body || {};
+    if (!userId) return res.status(400).json({ ok: false, error: 'userId required' });
+    const list = referralRewards.get(String(userId)) || [];
+    const alreadyClaimed = Number(claimedCount || 0);
+    const newVerified = Math.max(0, list.length - alreadyClaimed);
+    return res.json({ ok: true, totalReferrals: list.length, newVerified });
+});
+
 // 5. Request Withdrawal via Walt (TON Wallet) or Telegram Stars (Min 10.00 TON + $0.79 / 0.25 TON Gas Fee)
 app.post('/api/request-withdraw', (req, res) => {
     try {

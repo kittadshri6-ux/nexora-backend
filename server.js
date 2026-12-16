@@ -42,7 +42,6 @@ function recordPlayerActivity(userId, extra = {}) {
         sessions: prev.sessions + 1
     });
 }
-}
 
 async function callTelegramApi(method, payload) {
     if (!BOT_TOKEN) return { ok: false, error: 'BOT_TOKEN missing on server' };
